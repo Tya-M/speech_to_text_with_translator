@@ -1560,6 +1560,10 @@ class VoiceTranslatorApp:
     def _on_audio_failure(self, message: str):
         """Marshals an unrecoverable capture failure to the Tk main thread."""
         logger.error("Сбой аудиопотока: %s", message)
+        # Не теряем речь, которая уже попала в recognizer перед сбоем.
+        # Recognition loop после остановки capture сольёт очередь и вызовет
+        # finalize_stream().
+        self._finalize_requested.set()
         self._is_recording = False
         if self.root and not self._is_closing:
             try:

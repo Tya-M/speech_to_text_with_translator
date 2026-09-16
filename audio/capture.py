@@ -300,8 +300,13 @@ class AudioCapture:
         try:
             while self._is_capturing and self._capture_thread and not self._capture_thread.stopped():
                 try:
-                    if self._stream and self._stream.is_active():
-                        data = self._stream.read(self.chunk_size, exception_on_overflow=False)
+                    # На macOS CoreAudio is_active() может кратковременно вернуть
+                    # False сразу после открытия USB-микрофона, хотя blocking read
+                    # уже работает. Считаем поток сломанным только если самого
+                    # stream нет или read() действительно завершился ошибкой.
+                    stream = self._stream
+                    if stream is not None:
+                        data = stream.read(self.chunk_size, exception_on_overflow=False)
                         data = self._apply_sensitivity(data)
 
                         # Вычисляем уровень громкости со сглаживанием
@@ -323,9 +328,8 @@ class AudioCapture:
                         except Exception:
                             pass  # Очередь переполнена, пропускаем chunk
                     else:
-                        # Не допускаем busy-spin при неожиданно неактивном stream.
-                        self._mark_capture_failed("Аудиопоток стал неактивен")
-                        logger.error("Аудиопоток стал неактивен")
+                        self._mark_capture_failed("Аудиопоток недоступен")
+                        logger.error("Аудиопоток недоступен")
                         break
 
                 except IOError as e:

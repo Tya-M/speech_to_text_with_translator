@@ -33,6 +33,11 @@ class _InactiveStream(_FakeStream):
         return False
 
 
+class _ReadFailStream(_FakeStream):
+    def read(self, chunk_size: int, exception_on_overflow: bool = False) -> bytes:
+        raise OSError("device disappeared")
+
+
 class _FakePyAudio:
     def __init__(self, fail_on: set[int], fallback_ok_index: int):
         self.fail_on = fail_on
@@ -79,9 +84,9 @@ class TestAudioCapture(unittest.TestCase):
         self.assertTrue(stream.stopped)
         self.assertTrue(stream.closed)
 
-    def test_inactive_stream_marks_capture_stopped(self):
+    def test_read_failure_marks_capture_stopped(self):
         capture = AudioCapture()
-        capture._stream = _InactiveStream()
+        capture._stream = _ReadFailStream()
         capture._is_capturing = True
         failures = []
         capture.set_error_callback(failures.append)
@@ -94,7 +99,32 @@ class TestAudioCapture(unittest.TestCase):
         capture._capture_loop()
 
         self.assertFalse(capture.is_capturing)
-        self.assertEqual(failures, ["Аудиопоток стал неактивен"])
+        self.assertEqual(failures, ["Ошибка чтения аудио: device disappeared"])
+
+    def test_inactive_flag_does_not_drop_a_working_stream(self):
+        capture = AudioCapture()
+        stream = _InactiveStream()
+        capture._stream = stream
+        capture._is_capturing = True
+        failures = []
+        capture.set_error_callback(failures.append)
+
+        class _OneReadThread:
+            def __init__(self):
+                self.read = False
+
+            def stopped(self):
+                if self.read:
+                    capture._is_capturing = False
+                    return True
+                self.read = True
+                return False
+
+        capture._capture_thread = _OneReadThread()
+        capture._capture_loop()
+
+        self.assertEqual(failures, [])
+        self.assertFalse(capture._audio_queue.empty())
 
     def test_sensitivity_applies_clipped_pcm_gain(self):
         capture = AudioCapture(sensitivity=2000)

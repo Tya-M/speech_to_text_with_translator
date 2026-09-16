@@ -14,7 +14,7 @@ GigaAM — НЕ потоковая модель, а распознаватель
 
 Сегментация по паузам (что важно для медленной речи):
 - фраза завершается ТОЛЬКО после паузы длиной SILENCE_FLUSH_SEC. Значение
-  намеренно сделано большим (1.5 с), иначе при медленной речи естественные
+  намеренно сделано большим (2.0 с), иначе при медленной речи естественные
   паузы между словами дробят одно предложение на отдельные абзацы и ухудшают
   качество распознавания (GigaAM хуже работает с обрывками из 1–2 слов).
 - перед началом речи хранится небольшой «пре-ролл» (PREROLL_SEC): когда VAD
@@ -62,7 +62,7 @@ class GigaAMRecognizer(BaseRecognizer):
     # Длина тишины, завершающая фразу. Должна быть заметно больше типичной паузы
     # между словами при медленной речи, иначе одно предложение дробится на
     # отдельные абзацы. 1.5 с — безопасный компромисс между связностью и задержкой.
-    SILENCE_FLUSH_SEC = 1.5
+    SILENCE_FLUSH_SEC = 2.0
     # Короче — не отправляем (случайный шум/щелчок).
     MIN_SPEECH_SEC = 0.3
     # Жёсткий предел длины фразы (защита; GigaAM рассчитан на записи до ~25 с).
@@ -71,8 +71,10 @@ class GigaAMRecognizer(BaseRecognizer):
     PREROLL_SEC = 0.3
 
     # --- Параметры адаптивного VAD ---
-    SPEECH_FACTOR = 2.0        # речь должна быть в N раз громче фона
+    SPEECH_FACTOR = 2.0        # порог начала речи относительно фона
     SPEECH_MARGIN = 100.0      # абсолютный запас над фоном (ед. int16 RMS)
+    CONTINUE_FACTOR = 1.35     # более мягкий порог внутри уже начатой фразы
+    CONTINUE_MARGIN = 50.0
 
     def __init__(
         self,
@@ -188,7 +190,9 @@ class GigaAMRecognizer(BaseRecognizer):
         min_speech_bytes = int(bytes_per_sec * self.MIN_SPEECH_SEC)
         preroll_bytes = int(bytes_per_sec * self.PREROLL_SEC)
 
-        is_speech = self._is_speech(audio_chunk)
+        # Внутри фразы используем hysteresis: тихая часть слова/предложения
+        # не должна немедленно превращать фразу в тишину.
+        is_speech = self._is_speech(audio_chunk, continuing=self._has_speech)
 
         # Фраза ещё не началась.
         if not self._has_speech:
@@ -266,7 +270,7 @@ class GigaAMRecognizer(BaseRecognizer):
             # Оставляем только последние preroll_bytes байт.
             del self._preroll[:-preroll_bytes]
 
-    def _is_speech(self, audio_data: bytes) -> bool:
+    def _is_speech(self, audio_data: bytes, continuing: bool = False) -> bool:
         """Адаптивный VAD по RMS с автооценкой фонового шума.
 
         Оценка шума обновляется ТОЛЬКО по кадрам, которые не были признаны
@@ -280,11 +284,18 @@ class GigaAMRecognizer(BaseRecognizer):
             self._noise_rms = rms
 
         abs_floor = float(getattr(self.config, "vad_threshold", 0) or 0)
-        threshold = max(
-            self._noise_rms * self.SPEECH_FACTOR,
-            self._noise_rms + self.SPEECH_MARGIN,
-            abs_floor,
-        )
+        if continuing:
+            threshold = max(
+                self._noise_rms * self.CONTINUE_FACTOR,
+                self._noise_rms + self.CONTINUE_MARGIN,
+                abs_floor * 0.55,
+            )
+        else:
+            threshold = max(
+                self._noise_rms * self.SPEECH_FACTOR,
+                self._noise_rms + self.SPEECH_MARGIN,
+                abs_floor,
+            )
         is_speech = rms >= threshold
 
         if not is_speech:
