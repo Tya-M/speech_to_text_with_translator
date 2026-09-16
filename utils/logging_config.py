@@ -10,7 +10,9 @@ import sys
 
 def setup_logging(
     log_file: str = "voice_translator.log",
-    console_level: int = logging.INFO,
+    # В Terminal показываем только ошибки; подробный INFO/DEBUG остаётся
+    # в voice_translator.log и не засоряет рабочий интерфейс.
+    console_level: int = logging.ERROR,
     file_level: int = logging.DEBUG,
     max_bytes: int = 5 * 1024 * 1024,  # 5MB
     backup_count: int = 3

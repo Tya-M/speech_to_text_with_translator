@@ -68,6 +68,12 @@ class TranslateGemmaTranslator:
         try:
             import torch
             from transformers import AutoProcessor, AutoModelForImageTextToText
+            from transformers.utils import logging as transformers_logging
+
+            # Не показываем служебные progress/warning-сообщения в Terminal:
+            # подробный журнал приложения по-прежнему пишется в файл.
+            transformers_logging.set_verbosity_error()
+            transformers_logging.disable_progress_bar()
 
             logger.info("Загрузка TranslateGemma из %s на CPU...", self.model_id)
             pretrained_options = {}
@@ -82,11 +88,15 @@ class TranslateGemmaTranslator:
                 )
             processor = AutoProcessor.from_pretrained(
                 self.model_id,
+                use_fast=False,
                 **pretrained_options,
             )
+            # Модель опубликована в bfloat16. Принудительный float32 почти
+            # удваивает объём RAM и на Intel Mac приводит к SIGSEGV при
+            # загрузке двух checkpoint shards.
             model = AutoModelForImageTextToText.from_pretrained(
                 self.model_id,
-                torch_dtype=torch.float32,
+                dtype=torch.bfloat16,
                 **pretrained_options,
             )
             model.to("cpu")
@@ -156,15 +166,43 @@ class TranslateGemmaTranslator:
                 for key, value in inputs.items()
             }
 
+        # Для текстового перевода изображений нет: token_type_ids полностью
+        # нулевые. Их удаление выбирает обычную causal mask и сохраняет
+        # совместимость с torch 2.2 на Intel macOS (ветка image-mask требует
+        # torch >= 2.6).
+        token_type_ids = inputs.get("token_type_ids")
+        if token_type_ids is not None and not torch.any(token_type_ids != 0):
+            inputs.pop("token_type_ids", None)
+
         input_len = inputs["input_ids"].shape[-1]
+        eos_token_ids = []
+        generation_config = getattr(model, "generation_config", None)
+        configured_eos = getattr(generation_config, "eos_token_id", None)
+        if isinstance(configured_eos, int):
+            eos_token_ids.append(configured_eos)
+        elif configured_eos:
+            eos_token_ids.extend(configured_eos)
+        tokenizer = getattr(processor, "tokenizer", None)
+        if tokenizer is not None:
+            end_of_turn_id = tokenizer.convert_tokens_to_ids("<end_of_turn>")
+            if isinstance(end_of_turn_id, int) and end_of_turn_id >= 0:
+                eos_token_ids.append(end_of_turn_id)
+        eos_token_ids = list(dict.fromkeys(eos_token_ids))
         with torch.inference_mode():
             output = model.generate(
                 **inputs,
                 do_sample=False,
-                max_new_tokens=256,
+                # Перевод обычно укладывается в несколько десятков токенов;
+                # ограничение не даёт CPU продолжать бессмысленную генерацию
+                # при неожиданном отсутствии EOS.
+                max_new_tokens=64,
+                eos_token_id=eos_token_ids or None,
             )
         generated = output[0][input_len:]
-        return processor.decode(generated, skip_special_tokens=True).strip()
+        decoded = processor.decode(generated, skip_special_tokens=True).strip()
+        # В некоторых версиях токенизатора <end_of_turn> не помечен как
+        # special token, поэтому skip_special_tokens его не удаляет.
+        return decoded.split("<end_of_turn>", 1)[0].strip()
 
     def translate(self, text: str) -> Optional[str]:
         """Translate text synchronously, using the shared LRU cache."""
