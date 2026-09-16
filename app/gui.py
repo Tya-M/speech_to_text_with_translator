@@ -14,6 +14,7 @@ import json
 import os
 import sys
 import subprocess
+import signal
 from datetime import datetime
 from typing import Optional, List
 from pathlib import Path
@@ -1075,6 +1076,9 @@ class VoiceTranslatorApp:
         env["DICTATION_KEY"] = dictation_key
         env["DICTATION_MODE"] = dictation_mode
         env["DICTATION_ENGINE"] = dictation_engine
+        # Дочерний процесс сможет обнаружить аварийное завершение GUI и
+        # освободить PyAudio/CoreAudio, даже если окно было убито извне.
+        env["DICTATION_PARENT_PID"] = str(os.getpid())
         try:
             self._dictation_proc = subprocess.Popen(
                 [
@@ -1094,6 +1098,9 @@ class VoiceTranslatorApp:
                 text=True,
                 bufsize=1,
                 env=env,
+                # Выделяем дочерний процесс в отдельную группу: штатная
+                # остановка должна завершать весь его процессный контур.
+                start_new_session=(os.name == "posix"),
             )
         except Exception as e:
             logger.error("Не удалось запустить процесс диктовки: %s", e)
@@ -1134,11 +1141,17 @@ class VoiceTranslatorApp:
         proc = self._dictation_proc
         if proc is not None and proc.poll() is None:
             try:
-                proc.terminate()
+                if os.name == "posix":
+                    os.killpg(proc.pid, signal.SIGTERM)
+                else:
+                    proc.terminate()
                 try:
                     proc.wait(timeout=5)
                 except subprocess.TimeoutExpired:
-                    proc.kill()
+                    if os.name == "posix":
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    else:
+                        proc.kill()
                     try:
                         proc.wait(timeout=3)
                     except Exception:

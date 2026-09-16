@@ -22,6 +22,9 @@ Microphone (Системные настройки → Конфиденциаль
 import argparse
 import logging
 import os
+import signal
+import threading
+import time
 
 from input_injection import DictationService
 
@@ -31,6 +34,23 @@ DEFAULT_MODE = "hold"
 DEFAULT_ENGINE = "gigaam"
 VALID_MODES = ("hold", "toggle")
 VALID_ENGINES = ("gigaam", "parakeet")
+
+
+def _watch_parent(service: DictationService, parent_pid: int) -> None:
+    """Останавливает диктовку, если GUI-родитель аварийно исчез."""
+    # Ждём фактического запуска сервиса, чтобы не пересечься с его start().
+    while not service._running:
+        time.sleep(0.1)
+
+    while service._running:
+        if os.getppid() != parent_pid:
+            logging.getLogger(__name__).warning(
+                "Родительский процесс %s завершён, освобождаем аудио",
+                parent_pid,
+            )
+            service.stop()
+            return
+        time.sleep(1.0)
 
 
 def _env_key() -> str:
@@ -111,6 +131,27 @@ def main() -> None:
         args.mode,
         extra={"engine": args.engine},
     )
+
+    # SIGTERM используется GUI при выключении диктовки. Обработчик нужен,
+    # чтобы PyAudio/CoreAudio гарантированно закрылись до выхода процесса.
+    def _handle_signal(signum, _frame):
+        logging.getLogger(__name__).info("Остановка по сигналу %s", signum)
+        service.stop()
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, _handle_signal)
+    signal.signal(signal.SIGINT, _handle_signal)
+
+    parent_pid_raw = os.environ.get("DICTATION_PARENT_PID", "").strip()
+    if parent_pid_raw.isdigit():
+        parent_pid = int(parent_pid_raw)
+        threading.Thread(
+            target=_watch_parent,
+            args=(service, parent_pid),
+            name="DictationParentWatch",
+            daemon=True,
+        ).start()
+
     service.run_forever()
 
 

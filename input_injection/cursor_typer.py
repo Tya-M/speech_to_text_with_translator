@@ -100,6 +100,11 @@ class CursorTyper:
 
     # Лимит символов на одно Unicode-событие (см. ограничение ~20 символов).
     KEYSTROKE_CHUNK = 18
+    # Физический keycode клавиши V на стандартной клавиатуре macOS. Используем
+    # его для Cmd+V, чтобы команда не зависела от активной раскладки (например,
+    # от русской, в которой символ «v» отсутствует).
+    PASTE_KEYCODE = 0x09
+    COMMAND_KEYCODE = 0x37
     # Паузы (сек) для надёжной работы буфера/⌘V.
     PASTE_SETTLE = 0.05
     CLIPBOARD_RESTORE_DELAY = 0.25
@@ -122,6 +127,13 @@ class CursorTyper:
         Возвращает имя сработавшего метода ("type"/"keystrokes"/"paste") или None.
         """
         if not text:
+            return None
+
+        # Синтетические клавиатурные события macOS без Accessibility обычно
+        # молча отбрасывает. Не сообщаем об успешной вставке, если это можно
+        # определить заранее.
+        if is_accessibility_trusted() is False:
+            logger.error("Вставка невозможна: процесс не имеет разрешения Accessibility")
             return None
 
         methods = {
@@ -177,11 +189,17 @@ class CursorTyper:
         pb.setString_forType_(text, NSPasteboardTypeString)
         time.sleep(self.PASTE_SETTLE)
 
-        # Отправляем ⌘V.
-        self._keyboard.press(Key.cmd)
-        self._keyboard.press("v")
-        self._keyboard.release("v")
-        self._keyboard.release(Key.cmd)
+        # Отправляем физическую комбинацию ⌘V. Передача строки "v" через
+        # pynput зависит от активной раскладки и в русской раскладке может не
+        # создать событие, которое приложение распознает как Paste.
+        if _QUARTZ_OK:
+            self._post_paste_shortcut()
+        else:
+            # Запасной путь для окружений, где Quartz недоступен.
+            self._keyboard.press(Key.cmd)
+            self._keyboard.press("v")
+            self._keyboard.release("v")
+            self._keyboard.release(Key.cmd)
 
         # Восстанавливаем прежний буфер (после того, как вставка успела пройти).
         if self.restore_clipboard and old_value is not None:
@@ -193,6 +211,21 @@ class CursorTyper:
                 pass
 
         return True
+
+    @classmethod
+    def _post_paste_shortcut(cls) -> None:
+        """Шлёт ⌘V по физическим keycode, независимо от раскладки."""
+        command = Quartz.kCGEventFlagMaskCommand
+        events = (
+            (cls.COMMAND_KEYCODE, True, command),
+            (cls.PASTE_KEYCODE, True, command),
+            (cls.PASTE_KEYCODE, False, command),
+            (cls.COMMAND_KEYCODE, False, 0),
+        )
+        for keycode, is_down, flags in events:
+            event = Quartz.CGEventCreateKeyboardEvent(None, keycode, is_down)
+            Quartz.CGEventSetFlags(event, flags)
+            Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
 
     # --------------------------------------------------------- keystroke-based
     def _type_via_keystrokes(self, text: str) -> bool:
