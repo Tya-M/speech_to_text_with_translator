@@ -129,6 +129,7 @@ class VoiceTranslatorApp:
         self.translation_engine_menu: Optional[ctk.CTkOptionMenu] = None
         self.status_bar: Optional[StatusBar] = None
         self.device_menu: Optional[ctk.CTkOptionMenu] = None
+        self.translation_runtime_label: Optional[ctk.CTkLabel] = None
         self.sensitivity_slider: Optional[ctk.CTkSlider] = None
         self.sensitivity_label: Optional[ctk.CTkLabel] = None
         self.vad_slider: Optional[ctk.CTkSlider] = None
@@ -237,6 +238,15 @@ class VoiceTranslatorApp:
         )
         self.translation_engine_menu.set(self._translation_engine_label_from_config())
         self.translation_engine_menu.pack(anchor="w", pady=(2, 0))
+        self.translation_runtime_label = ctk.CTkLabel(
+            translation_frame,
+            text="Фактически: загрузка...",
+            font=get_font_tuple(FONTS.size_small),
+            text_color=COLORS.text_secondary,
+            anchor="w",
+            width=180,
+        )
+        self.translation_runtime_label.pack(anchor="w", pady=(1, 0))
         self._sync_engine_controls()
         # Выбор устройства (CTkOptionMenu)
         device_frame = ctk.CTkFrame(top_controls, corner_radius=0, fg_color="transparent")
@@ -592,6 +602,7 @@ class VoiceTranslatorApp:
         # Argos остаётся безопасным fallback при отсутствии optional-зависимостей.
         self.translator, self._translation_runtime_engine = self._load_translator_with_fallback()
         self.engine_manager.state = EngineState.READY if self.current_recognizer else EngineState.ERROR
+        self.root.after(0, self._update_translation_runtime_label)
         self.root.after(0, self._update_status)
         logger.info("Инициализация завершена")
 
@@ -657,6 +668,25 @@ class VoiceTranslatorApp:
             self.gigaam_model_menu.configure(state="normal")
         if self.translation_engine_menu:
             self.translation_engine_menu.set(self._translation_engine_label_from_config())
+
+    def _update_translation_runtime_label(self):
+        """Shows the backend that was actually loaded after fallback handling."""
+        if not self.translation_runtime_label:
+            return
+        if self._translation_switching:
+            text = "Фактически: загрузка..."
+            color = COLORS.accent_warning
+        elif self._translation_runtime_engine == "translategemma":
+            text = "Фактически: TranslateGemma (локально)"
+            color = COLORS.accent_primary
+        elif self._translation_runtime_engine == "argos":
+            suffix = " (fallback)" if self.config.translation_engine != "argos" else ""
+            text = f"Фактически: Argos{suffix} (локально)"
+            color = COLORS.accent_warning if suffix else COLORS.text_secondary
+        else:
+            text = "Фактически: недоступен"
+            color = COLORS.accent_error
+        self.translation_runtime_label.configure(text=text, text_color=color)
 
     def _load_translator_with_fallback(self):
         """Load the requested backend and fall back to Argos if possible."""
@@ -1420,6 +1450,7 @@ class VoiceTranslatorApp:
         self._translation_switching = True
         requested = self.config.translation_engine
         old_translator = self.translator
+        self._update_translation_runtime_label()
         if self.recording_status:
             self.recording_status.configure(
                 text="Загрузка переводчика...",
@@ -1460,6 +1491,7 @@ class VoiceTranslatorApp:
     ):
         self._translation_switching = False
         self._sync_engine_controls()
+        self._update_translation_runtime_label()
         if self.recording_status:
             self.recording_status.configure(
                 text="Нажмите кнопку для начала записи",
