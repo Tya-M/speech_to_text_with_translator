@@ -64,6 +64,9 @@ class AppConfig:
     translation_cache_size: int = 100
     translation_engine: Literal["argos", "translategemma"] = "argos"
     translategemma_model_id: str = "google/translategemma-4b-it"
+    # Не скачивать тяжёлую модель автоматически при старте приложения.
+    # Для явной загрузки пользователь может включить этот параметр.
+    translategemma_allow_download: bool = False
 
     # Троттлинг partial-обновлений (мс)
     partial_throttle_ms: int = 100

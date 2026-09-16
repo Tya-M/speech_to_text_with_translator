@@ -168,6 +168,7 @@ python dictation_main.py
 | `translation_cache_size` | Размер кэша переводов | `100` (1–10000) |
 | `translation_engine` | Переводчик: `argos` или `translategemma` | `"argos"` |
 | `translategemma_model_id` | ID модели Hugging Face или локальный каталог модели | `"google/translategemma-4b-it"` |
+| `translategemma_allow_download` | Разрешить скачивание TranslateGemma при старте | `false` |
 | `partial_throttle_ms` | Интервал обновления промежуточного текста, мс | `100` (50–300) |
 | `dictation_key` | Горячая клавиша: `f7`–`f12`, `alt_r` или `cmd_r` | `"cmd_r"` |
 | `dictation_mode` | Режим: `hold` или `toggle` | `"hold"` |
@@ -218,7 +219,9 @@ python dictation_main.py
   затем проверьте наличие четырёх файлов модели в каталоге `parakeet_model_path`.
 - **TranslateGemma не загружается** — установите зависимости из `requirements.txt`,
   примите лицензию Gemma в Hugging Face и проверьте `translategemma_model_id`.
-  Если модель недоступна, приложение автоматически использует Argos.
+  По умолчанию приложение ищет модель только локально и сразу использует Argos,
+  если модели нет. Для явного скачивания задайте `translategemma_allow_download: true`;
+  загрузка модели может занять значительное время и требует сети.
 - **`error: externally-managed-environment`** — устанавливайте зависимости внутри
   активированного виртуального окружения (`source venv/bin/activate`).
 

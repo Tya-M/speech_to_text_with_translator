@@ -34,9 +34,11 @@ class TranslateGemmaTranslator:
         self,
         cache_size: int = 100,
         model_id: str = DEFAULT_MODEL_ID,
+        allow_download: bool = False,
     ):
         self._cache = TranslationCache(maxsize=cache_size)
         self.model_id = str(model_id or self.DEFAULT_MODEL_ID).strip()
+        self.allow_download = bool(allow_download)
         self._processor = None
         self._model = None
         self._torch = None
@@ -68,10 +70,24 @@ class TranslateGemmaTranslator:
             from transformers import AutoProcessor, AutoModelForImageTextToText
 
             logger.info("Загрузка TranslateGemma из %s на CPU...", self.model_id)
-            processor = AutoProcessor.from_pretrained(self.model_id)
+            pretrained_options = {}
+            if not self.allow_download:
+                # Первый запуск не должен зависать на загрузке многогигабайтной
+                # модели. Если модель уже есть в HF-кэше, она загрузится локально;
+                # иначе GUI мгновенно перейдёт на Argos.
+                pretrained_options["local_files_only"] = True
+                logger.info(
+                    "TranslateGemma: ищем модель только локально; "
+                    "автоскачивание отключено"
+                )
+            processor = AutoProcessor.from_pretrained(
+                self.model_id,
+                **pretrained_options,
+            )
             model = AutoModelForImageTextToText.from_pretrained(
                 self.model_id,
                 torch_dtype=torch.float32,
+                **pretrained_options,
             )
             model.to("cpu")
             model.eval()

@@ -669,6 +669,9 @@ class VoiceTranslatorApp:
             requested,
             cache_size=self.config.translation_cache_size,
             translategemma_model_id=self.config.translategemma_model_id,
+            translategemma_allow_download=getattr(
+                self.config, "translategemma_allow_download", False
+            ),
         )
         try:
             if translator.load():

@@ -14,12 +14,14 @@ def create_translator(
     engine: str,
     cache_size: int = 100,
     translategemma_model_id: str = TranslateGemmaTranslator.DEFAULT_MODEL_ID,
+    translategemma_allow_download: bool = False,
 ):
     """Create a configured translator backend without loading its model."""
     if engine == "translategemma":
         return TranslateGemmaTranslator(
             cache_size=cache_size,
             model_id=translategemma_model_id,
+            allow_download=translategemma_allow_download,
         )
     return Translator(cache_size=cache_size)
 
