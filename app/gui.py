@@ -129,16 +129,13 @@ class VoiceTranslatorApp:
         self.translation_engine_menu: Optional[ctk.CTkOptionMenu] = None
         self.status_bar: Optional[StatusBar] = None
         self.device_menu: Optional[ctk.CTkOptionMenu] = None
-        self.translation_runtime_label: Optional[ctk.CTkLabel] = None
         self.sensitivity_slider: Optional[ctk.CTkSlider] = None
         self.sensitivity_label: Optional[ctk.CTkLabel] = None
         self.vad_slider: Optional[ctk.CTkSlider] = None
         self.vad_label: Optional[ctk.CTkLabel] = None
-        self.recording_status: Optional[ctk.CTkLabel] = None
         self.dictation_button: Optional[ctk.CTkButton] = None
         self.dictation_engine_menu: Optional[ctk.CTkOptionMenu] = None
         self.dictation_key_menu: Optional[ctk.CTkOptionMenu] = None
-        self.dictation_status: Optional[ctk.CTkLabel] = None
         # Устройства
         self.audio_devices: List[AudioDevice] = []
         self._device_names: List[str] = ["Загрузка..."]
@@ -238,15 +235,6 @@ class VoiceTranslatorApp:
         )
         self.translation_engine_menu.set(self._translation_engine_label_from_config())
         self.translation_engine_menu.pack(anchor="w", pady=(2, 0))
-        self.translation_runtime_label = ctk.CTkLabel(
-            translation_frame,
-            text="Фактически: загрузка...",
-            font=get_font_tuple(FONTS.size_small),
-            text_color=COLORS.text_secondary,
-            anchor="w",
-            width=180,
-        )
-        self.translation_runtime_label.pack(anchor="w", pady=(1, 0))
         self._sync_engine_controls()
         # Выбор устройства (CTkOptionMenu)
         device_frame = ctk.CTkFrame(top_controls, corner_radius=0, fg_color="transparent")
@@ -338,13 +326,6 @@ class VoiceTranslatorApp:
 
         meter_frame = ctk.CTkFrame(center_panel, corner_radius=0, fg_color="transparent", border_width=0)
         meter_frame.pack(side="left", fill="x", expand=True, pady=0, anchor="n")
-        self.recording_status = ctk.CTkLabel(
-            meter_frame, text="Нажмите кнопку для начала записи",
-            font=get_font_tuple(FONTS.size_small),
-            text_color=COLORS.text_secondary
-        )
-        self.recording_status.pack(anchor="w", pady=0)
-
         self.level_meter = LevelMeter(meter_frame, width=360, height=12)
         self.level_meter.pack(anchor="w", pady=0)
         # Кнопки копирования
@@ -467,20 +448,11 @@ class VoiceTranslatorApp:
         )
         self.dictation_key_menu.set(self._dictation_key_label_from_config())
         self.dictation_key_menu.pack(side="left")
-        self.dictation_status = ctk.CTkLabel(
-            row, text="Офлайн-диктовка выключена",
-            font=get_font_tuple(FONTS.size_small),
-            text_color=COLORS.text_secondary,
-        )
-        self.dictation_status.pack(side="left", padx=(SPACING.sm, 0))
         if not DICTATION_AVAILABLE:
             self.dictation_button.configure(state="disabled")
             self.dictation_engine_menu.configure(state="disabled")
             self.dictation_key_menu.configure(state="disabled")
-            self.dictation_status.configure(
-                text="Диктовка недоступна: установите pynput/pyobjc",
-                text_color=COLORS.accent_warning,
-            )
+            self._set_status_notice("Диктовка: недоступна", COLORS.accent_warning)
     def _create_context_menu(self):
         """Создаёт контекстное меню для текстовой области."""
         self.context_menu = tk.Menu(self.root, tearoff=0,
@@ -671,22 +643,22 @@ class VoiceTranslatorApp:
 
     def _update_translation_runtime_label(self):
         """Shows the backend that was actually loaded after fallback handling."""
-        if not self.translation_runtime_label:
+        if not self.status_bar:
             return
         if self._translation_switching:
-            text = "Фактически: загрузка..."
+            text = "Перевод: загрузка…"
             color = COLORS.accent_warning
         elif self._translation_runtime_engine == "translategemma":
-            text = "Фактически: TranslateGemma (локально)"
+            text = "Перевод: TranslateGemma"
             color = COLORS.accent_primary
         elif self._translation_runtime_engine == "argos":
             suffix = " (fallback)" if self.config.translation_engine != "argos" else ""
-            text = f"Фактически: Argos{suffix} (локально)"
+            text = f"Перевод: Argos{suffix}"
             color = COLORS.accent_warning if suffix else COLORS.text_secondary
         else:
-            text = "Фактически: недоступен"
+            text = "Перевод: недоступен"
             color = COLORS.accent_error
-        self.translation_runtime_label.configure(text=text, text_color=color)
+        self._set_status_notice(text, color)
 
     def _load_translator_with_fallback(self):
         """Load the requested backend and fall back to Argos if possible."""
@@ -752,6 +724,11 @@ class VoiceTranslatorApp:
         else:
             self.status_bar.set_engine("Не загружен", ready=False)
             self.status_bar.set_model("—")
+
+    def _set_status_notice(self, text: str, color: Optional[str] = None):
+        """Показывает короткое служебное уведомление в верхней строке."""
+        if self.status_bar:
+            self.status_bar.set_notice(text, color)
     def _start_polling(self):
         """Запускает polling."""
         self._poll_results()
@@ -1022,7 +999,7 @@ class VoiceTranslatorApp:
         self.recognition_thread.start()
 
         self.engine_manager.state = EngineState.RECORDING
-        self.recording_status.configure(text="🔴 Запись...", text_color=COLORS.accent_error)
+        self._set_status_notice("Запись…", COLORS.accent_error)
         self.record_button.set_recording(True)
 
         logger.info("Запись начата")
@@ -1042,7 +1019,7 @@ class VoiceTranslatorApp:
             self.recognition_thread.join(timeout=2.0)
             self.recognition_thread = None
         self.engine_manager.state = EngineState.READY
-        self.recording_status.configure(text="Нажмите кнопку для начала записи", text_color=COLORS.text_secondary)
+        self._update_translation_runtime_label()
         self.level_meter.reset()
         self.record_button.set_recording(False)
 
@@ -1157,11 +1134,7 @@ class VoiceTranslatorApp:
             self.dictation_engine_menu.configure(state="disabled")
         if self.engine_menu:
             self.engine_menu.configure(state="disabled")
-        if self.dictation_status:
-            self.dictation_status.configure(
-                text=f"Запуск диктовки ({key_label}, отдельный процесс)…",
-                text_color=COLORS.text_primary,
-            )
+        self._set_status_notice("Диктовка: запуск…", COLORS.text_primary)
         logger.info(
             "Диктовка включена (движок %s, клавиша %s/%s, режим %s, PID %s)",
             dictation_engine,
@@ -1206,11 +1179,7 @@ class VoiceTranslatorApp:
             self.dictation_engine_menu.configure(state="normal")
         if self.engine_menu:
             self.engine_menu.configure(state="normal")
-        if self.dictation_status:
-            self.dictation_status.configure(
-                text="Офлайн-диктовка выключена",
-                text_color=COLORS.text_secondary,
-            )
+        self._set_status_notice("Диктовка: выкл", COLORS.text_secondary)
         # Возвращаем управление движком согласно текущему движку
         self._sync_engine_controls()
         if was_active:
@@ -1253,22 +1222,44 @@ class VoiceTranslatorApp:
             self.dictation_engine_menu.configure(state="normal")
         if self.engine_menu:
             self.engine_menu.configure(state="normal")
-        if self.dictation_status:
-            if code in (0, None, -15, 143):
-                msg = "Диктовка остановлена"
-                color = COLORS.text_secondary
-            else:
-                msg = f"Диктовка завершилась (код {code})"
-                color = COLORS.accent_warning
-            self.dictation_status.configure(text=msg, text_color=color)
+        if code in (0, None, -15, 143):
+            msg = "Диктовка: выкл"
+            color = COLORS.text_secondary
+        else:
+            msg = "Диктовка: ошибка"
+            color = COLORS.accent_warning
+        self._set_status_notice(msg, color)
         self._sync_engine_controls()
         logger.info("Процесс диктовки завершился (код %s)", code)
+
+    @staticmethod
+    def _compact_dictation_status(text: str):
+        """Converts verbose child-process messages into one-line UI statuses."""
+        message = text.lower()
+        if "ошиб" in message or "не удалось" in message or "не будет" in message:
+            return "Диктовка: ошибка", COLORS.accent_warning
+        if "готово" in message:
+            return "Диктовка: готова", COLORS.accent_success
+        if "запуск" in message or "загрузка" in message:
+            return "Диктовка: запуск…", COLORS.text_primary
+        if "запись" in message:
+            return "Диктовка: запись…", COLORS.accent_error
+        if "распознавание" in message:
+            return "Диктовка: распознавание…", COLORS.text_primary
+        if "напечатано" in message:
+            return "Диктовка: напечатано", COLORS.accent_success
+        if "распознано" in message:
+            return "Диктовка: распознано", COLORS.text_primary
+        if "пустая" in message or "ничего не распознано" in message:
+            return "Диктовка: пусто", COLORS.text_secondary
+        return "Диктовка: активна", COLORS.text_primary
+
     def _on_dictation_status(self, text: str):
         """Callback из потоков диктовки — маршалим в главный поток Tk."""
         logger.info("[dictation] %s", text)
-        if self.root and self.dictation_status:
-            self.root.after(0, lambda t=text: self.dictation_status.configure(
-                text=t, text_color=COLORS.text_primary))
+        notice, color = self._compact_dictation_status(text)
+        if self.root and self.status_bar:
+            self.root.after(0, lambda n=notice, c=color: self._set_status_notice(n, c))
     def _on_dictation_key_change(self, label: str):
         spec = self.DICTATION_KEY_LABELS.get(label, "f9")
         if spec == self.config.dictation_key:
@@ -1328,11 +1319,7 @@ class VoiceTranslatorApp:
         if self.recognition_thread and not self.recognition_thread.is_alive():
             self.recognition_thread = None
         self.engine_manager.state = EngineState.READY
-        if self.recording_status:
-            self.recording_status.configure(
-                text="Ошибка записи — попробуйте ещё раз",
-                text_color=COLORS.accent_error,
-            )
+        self._set_status_notice("Запись: ошибка", COLORS.accent_error)
         if self.level_meter:
             self.level_meter.reset()
         if self.record_button:
@@ -1451,11 +1438,6 @@ class VoiceTranslatorApp:
         requested = self.config.translation_engine
         old_translator = self.translator
         self._update_translation_runtime_label()
-        if self.recording_status:
-            self.recording_status.configure(
-                text="Загрузка переводчика...",
-                text_color=COLORS.accent_warning,
-            )
 
         def reload_in_thread():
             new_translator, runtime_engine = self._load_translator_with_fallback()
@@ -1492,11 +1474,6 @@ class VoiceTranslatorApp:
         self._translation_switching = False
         self._sync_engine_controls()
         self._update_translation_runtime_label()
-        if self.recording_status:
-            self.recording_status.configure(
-                text="Нажмите кнопку для начала записи",
-                text_color=COLORS.text_secondary,
-            )
         if not loaded:
             if show_messages:
                 self._show_error(
@@ -1524,8 +1501,7 @@ class VoiceTranslatorApp:
         # Показываем статус загрузки
         self.status_bar.set_engine("Загрузка...", ready=False)
         self.status_bar.set_model("...")
-        if self.recording_status:
-            self.recording_status.configure(text="Загрузка движка...", text_color=COLORS.accent_warning)
+        self._set_status_notice("Распознавание: загрузка…", COLORS.accent_warning)
         def reload_in_thread():
             new_recognizer = None
             error = None
@@ -1561,13 +1537,14 @@ class VoiceTranslatorApp:
     def _finish_recognizer_reload(self, recognizer, requested_label: str, error: Optional[Exception], show_messages: bool):
         """Applies recognizer reload results on the Tk main thread."""
         self._update_status()
-        if self.recording_status:
-            self.recording_status.configure(text="Нажмите кнопку для начала записи", text_color=COLORS.text_secondary)
+        self._update_translation_runtime_label()
 
         if error:
+            self._set_status_notice("Распознавание: ошибка", COLORS.accent_error)
             self._show_error("Ошибка", f"Не удалось загрузить {requested_label}: {error}")
             return
         if not recognizer:
+            self._set_status_notice("Распознавание: недоступно", COLORS.accent_error)
             self._show_error("Ошибка", f"Не удалось загрузить {requested_label}. Проверьте модели и зависимости.")
             return
 

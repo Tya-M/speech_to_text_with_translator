@@ -285,6 +285,18 @@ class StatusBar(ctk.CTkFrame):
         )
         self._model_label.pack(side="left", padx=SPACING.md)
 
+        # Краткое служебное уведомление
+        self._notice_label = ctk.CTkLabel(
+            self,
+            text="—",
+            font=get_font_tuple(FONTS.size_small),
+            text_color=COLORS.text_secondary,
+            anchor="w",
+        )
+        self._notice_label.pack(
+            side="left", fill="x", expand=True, padx=SPACING.md
+        )
+
         # CPU
         self._cpu_label = ctk.CTkLabel(
             self,
@@ -328,3 +340,9 @@ class StatusBar(ctk.CTkFrame):
     def set_cache(self, hit_rate: float):
         """Устанавливает hit rate кэша."""
         self._cache_label.configure(text=f"Кэш: {hit_rate*100:.0f}%")
+
+    def set_notice(self, text: str, text_color: Optional[str] = None):
+        """Показывает короткое служебное уведомление в строке статуса."""
+        self._notice_label.configure(text=text or "—")
+        if text_color is not None:
+            self._notice_label.configure(text_color=text_color)
