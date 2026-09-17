@@ -14,8 +14,8 @@ Russian Voice Translator - macOS Application
   и матричные операции можно распараллелить через OPENBLAS_NUM_THREADS.
 
 По умолчанию всё = 1 поток (гарантированно без краша, как раньше).
-Чтобы попробовать ускорение, задайте число потоков OpenBLAS через переменную
-окружения, например: VT_BLAS_THREADS=4 python main.py
+Чтобы попробовать ускорение, задайте число потоков PyTorch через переменную
+окружения, например: VT_TORCH_THREADS=2 python main.py
 """
 
 import os
@@ -33,6 +33,29 @@ _blas = os.environ.get('VT_BLAS_THREADS', '1')
 os.environ['OPENBLAS_NUM_THREADS'] = _blas
 os.environ['VECLIB_MAXIMUM_THREADS'] = _blas
 os.environ['NUMEXPR_NUM_THREADS'] = _blas
+
+
+def _configure_torch_threads():
+    """Apply a bounded PyTorch thread count before model inference starts."""
+    try:
+        import torch
+    except ImportError:
+        return None
+
+    try:
+        requested = int(os.environ.get('VT_TORCH_THREADS', '1'))
+    except (TypeError, ValueError):
+        requested = 1
+    requested = max(1, min(4, requested))
+
+    torch.set_num_threads(requested)
+    # Keep orchestration single-threaded; only tensor kernels are tunable.
+    try:
+        torch.set_num_interop_threads(1)
+    except RuntimeError:
+        # PyTorch only permits this setting before inter-op work begins.
+        pass
+    return requested
 
 import sys
 import logging
@@ -54,6 +77,10 @@ def main():
     logger.info("Запуск Russian Voice Translator")
     logger.info("=" * 50)
     logger.info("OpenMP=1 (защита от краша), OpenBLAS threads=%s", _blas)
+
+    torch_threads = _configure_torch_threads()
+    if torch_threads is not None:
+        logger.info("PyTorch threads=%s, inter-op threads=1", torch_threads)
 
     try:
         # Загружаем конфигурацию

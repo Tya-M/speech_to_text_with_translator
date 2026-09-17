@@ -29,6 +29,7 @@ class TranslateGemmaTranslator:
     SOURCE_LANG = "ru"
     TARGET_LANG = "en"
     DEFAULT_MODEL_ID = "google/translategemma-4b-it"
+    MAX_NEW_TOKENS = 40
 
     def __init__(
         self,
@@ -195,7 +196,7 @@ class TranslateGemmaTranslator:
                 # Перевод обычно укладывается в несколько десятков токенов;
                 # ограничение не даёт CPU продолжать бессмысленную генерацию
                 # при неожиданном отсутствии EOS.
-                max_new_tokens=64,
+                max_new_tokens=self.MAX_NEW_TOKENS,
                 eos_token_id=eos_token_ids or None,
             )
         generated = output[0][input_len:]
