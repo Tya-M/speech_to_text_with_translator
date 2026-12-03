@@ -10,6 +10,8 @@ speech-recognition or translation services.
 > Internet access may be needed on first launch to download models and the translation
 > language package.
 
+![Voice Translator application window](screenshots/app_screenshot.png)
+
 ---
 
 ## ✨ Features
