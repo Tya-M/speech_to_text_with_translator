@@ -56,6 +56,17 @@ class _FakePyAudio:
 
 
 class TestAudioCapture(unittest.TestCase):
+    def test_selected_microphone_failure_does_not_use_fallback_when_disabled(self):
+        capture = AudioCapture(device_index=7)
+        fake_pa = _FakePyAudio(fail_on={7}, fallback_ok_index=2)
+        capture._pyaudio = fake_pa
+        with patch.object(capture, "get_default_input_device", return_value=AudioDevice(
+            index=2, name="Other Mic", channels=1, sample_rate=16000, is_input=True
+        )):
+            self.assertFalse(capture.start_capture(allow_fallback=False))
+        self.assertEqual(fake_pa.calls, [7])
+        self.assertEqual(capture.device_index, 7)
+
     def test_start_capture_retries_with_default_device_when_selected_fails(self):
         """Если сохранённое устройство недоступно, захват должен переключиться на fallback."""
         capture = AudioCapture(device_index=7)

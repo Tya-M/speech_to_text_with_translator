@@ -1,4 +1,2 @@
 #!/bin/bash
-cd "$(dirname "$0")"
-source venv/bin/activate
-python main.py
+exec /bin/bash "$(dirname "$0")/run.sh"

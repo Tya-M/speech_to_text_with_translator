@@ -115,6 +115,7 @@ class DictationService:
         self._transcription_queue: queue.Queue[Optional[bytes]] = queue.Queue()
         self._transcription_thread: Optional[threading.Thread] = None
         self._buffer = bytearray()
+        self._audio_failure = None
         self._recording = threading.Event()
         self._lock = threading.Lock()
         self._running = False
@@ -163,7 +164,27 @@ class DictationService:
             device_index=self.config.device_index,
             sensitivity=self.config.sensitivity,
         )
-        self._audio.__enter__()  # инициализируем PyAudio
+        try:
+            self._audio.__enter__()  # инициализируем PyAudio
+        except Exception as exc:
+            self.on_status(f"Не распознано: не удалось подключиться к микрофону — {exc}")
+            self._audio.__exit__(None, None, None)
+            self._audio = None
+            if self._owns_recognizer:
+                self.recognizer.unload()
+            if self._owns_secondary_recognizer and self._secondary_recognizer:
+                self._secondary_recognizer.unload()
+                self._secondary_recognizer = None
+            return False
+        self._audio.set_error_callback(self._on_audio_failure)
+        # CoreAudio may assign different device indices after sleep/reconnect.
+        if self.config.device_name:
+            device = next((d for d in self._audio.get_input_devices()
+                           if d.name == self.config.device_name), None)
+            self._audio.device_index = device.index if device else None
+            if device is None:
+                logger.warning("Микрофон %s недоступен; используется системный",
+                               self.config.device_name)
 
         self._running = True
         self._control_thread = threading.Thread(
@@ -289,9 +310,9 @@ class DictationService:
                         self._finish_recording()
                     else:
                         self._begin_recording()
-            except Exception:
+            except Exception as exc:
                 logger.exception("Ошибка обработки команды диктовки: %s", action)
-                self.on_status("Ошибка управления записью")
+                self.on_status(f"Не распознано: сбой управления записью — {exc}")
             finally:
                 self._control_queue.task_done()
 
@@ -303,9 +324,9 @@ class DictationService:
                 if data is None:
                     return
                 self._transcribe_and_type(data)
-            except Exception:
+            except Exception as exc:
                 logger.exception("Ошибка потока распознавания диктовки")
-                self.on_status("Ошибка распознавания")
+                self.on_status(f"Не распознано: сбой обработки записи — {exc}")
             finally:
                 self._transcription_queue.task_done()
 
@@ -359,13 +380,34 @@ class DictationService:
             self._control_queue.put(action)
 
     # ------------------------------------------------------------------ recording
+    def _on_audio_failure(self, reason: str) -> None:
+        self._audio_failure = reason
+        self.on_status(f"Не распознано: связь с микрофоном прервана — {reason}")
+
     def _begin_recording(self) -> None:
         with self._lock:
             if self._recording.is_set() or not self._audio or not self._running:
                 return
             self._buffer = bytearray()
-            if not self._audio.start_capture():
-                self.on_status("Ошибка: не удалось начать захват аудио")
+            self._audio_failure = None
+            # Recreate CoreAudio's device list before every recording: USB devices
+            # can disappear or receive new indices while the app is running.
+            try:
+                devices = self._audio.refresh_input_devices()
+            except Exception as exc:
+                self.on_status(f"Не распознано: не удалось обновить микрофоны — {exc}")
+                return
+            if self.config.device_name:
+                device = next((d for d in devices if d.name == self.config.device_name), None)
+                if device is None:
+                    self.on_status(f"Не распознано: микрофон «{self.config.device_name}» не подключён. Проверьте USB-подключение.")
+                    return
+                self._audio.device_index = device.index
+            elif not devices:
+                self.on_status("Не распознано: нет доступных микрофонов. Подключите микрофон.")
+                return
+            if not self._audio.start_capture(allow_fallback=not bool(self.config.device_name)):
+                self.on_status("Не распознано: микрофон не открывается. Проверьте подключение и доступ к микрофону в настройках macOS; возможно, устройство занято.")
                 return
             self._recording.set()
             self._collector = threading.Thread(
@@ -407,8 +449,11 @@ class DictationService:
             data = bytes(self._buffer)
             self._buffer.clear()
 
+        if self._audio_failure:
+            self.on_status(f"Не распознано: связь с микрофоном прервана — {self._audio_failure}")
+            return
         if not data:
-            self.on_status("Пустая запись")
+            self.on_status("Не распознано: микрофон не передал звук. Удерживайте клавишу дольше; проверьте подключение микрофона.")
             return
 
         # A single worker keeps model calls ordered and avoids concurrent access
@@ -427,18 +472,25 @@ class DictationService:
             rms = 0.0
             peak = 0
         self.on_status(f"Аудио: {duration:.1f} c, RMS={rms:.0f}, пик={peak}")
-        if peak < 50:
+        if peak == 0:
             self.on_status(
-                "⚠ Микрофон отдаёт тишину. Проверьте разрешение «Микрофон» для терминала "
-                f"и устройство ввода (сейчас device_index={self.config.device_index})."
+                "Не распознано: микрофон передаёт тишину. Проверьте кнопку отключения звука и разрешение «Микрофон» для Voice Translator."
             )
+
+            return
 
         self.on_status("Распознавание…")
         result = self._recognize_cursor(data)
 
         text = (result.text if result else "").strip()
         if not text:
-            self.on_status("Ничего не распознано")
+            if not getattr(self, "_recognition_errors", []):
+                if rms < 100:
+                    self.on_status("Не распознано: слишком тихий сигнал. Говорите ближе к микрофону или увеличьте его громкость.")
+                elif duration < 0.5:
+                    self.on_status("Не распознано: запись слишком короткая. Удерживайте клавишу до конца фразы.")
+                else:
+                    self.on_status("Не распознано: модель не обнаружила разборчивой речи. Возможны шум или неподдерживаемый язык; повторите фразу.")
             return
 
         self.on_status("Распознано: " + text)
@@ -453,7 +505,7 @@ class DictationService:
         method = self.typer.type_text(text + " ")
         if method:
             where = f" в {dest}" if dest else " под курсором"
-            self.on_status(f"✓ Напечатано{where} (способ: {method})")
+            self.on_status(f"Команда вставки отправлена{where} (способ: {method})")
         else:
             self.on_status(
                 "⚠ Распознано, но не удалось напечатать под курсором "
@@ -463,6 +515,7 @@ class DictationService:
     def _recognize_cursor(self, data: bytes):
         """Recognize one cursor-dictation utterance in the selected language set."""
         candidates = []
+        self._recognition_errors = []
         recognizers = [self.recognizer]
         if self.engine == "parakeet" and self._secondary_recognizer:
             recognizers.append(self._secondary_recognizer)
@@ -472,12 +525,17 @@ class DictationService:
                 result = recognizer.recognize(data)
             except Exception as exc:
                 logger.error("Ошибка распознавания (%s): %s", recognizer.name, exc)
+                self._recognition_errors.append(f"{recognizer.name}: {exc}")
                 continue
+            error = getattr(recognizer, "last_error", None)
+            if error:
+                self._recognition_errors.append(f"{recognizer.name}: {error}")
             if result and result.text and result.text.strip():
                 candidates.append(result)
 
         if not candidates:
-            self.on_status("Ошибка распознавания")
+            if self._recognition_errors:
+                self.on_status("Не распознано: ошибка модели — " + "; ".join(self._recognition_errors))
             return None
         if len(candidates) == 1 or self.engine != "parakeet":
             return candidates[0]

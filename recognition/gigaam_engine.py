@@ -144,7 +144,9 @@ class GigaAMRecognizer(BaseRecognizer):
 
     def recognize(self, audio_data: bytes) -> Optional[RecognitionResult]:
         """Распознаёт PCM16 mono 16 кГц чанк через временный WAV-файл."""
+        self.last_error = None
         if not self._is_loaded or self._model is None:
+            self.last_error = "модель не загружена"
             logger.error("GigaAM не загружен")
             return None
 
@@ -167,6 +169,7 @@ class GigaAMRecognizer(BaseRecognizer):
             )
         except Exception as e:
             logger.error("Ошибка распознавания GigaAM: %s", e)
+            self.last_error = str(e)
             return None
         finally:
             if tmp_path:

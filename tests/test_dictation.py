@@ -3,6 +3,10 @@
 import queue
 import threading
 import unittest
+from unittest.mock import Mock
+from types import SimpleNamespace
+
+import numpy as np
 
 from pynput import keyboard
 
@@ -30,6 +34,53 @@ class _FakeRecognizer:
 
 
 class TestDictationWorkers(unittest.TestCase):
+    def test_reconnected_named_microphone_is_selected_on_next_attempt(self):
+        service = self._service_for_hotkey_test()
+        service._lock = threading.Lock()
+        service.config = SimpleNamespace(device_name="fifine Microphone")
+        service._audio = Mock()
+        service._audio.refresh_input_devices.side_effect = [[], [SimpleNamespace(
+            name="fifine Microphone", index=9
+        )]]
+        service._audio.start_capture.return_value = False
+        statuses = []
+        service.on_status = statuses.append
+        service._begin_recording()
+        self.assertIn("не подключён", statuses[-1])
+        service._audio.start_capture.assert_not_called()
+        service._begin_recording()
+        self.assertEqual(service._audio.device_index, 9)
+        service._audio.start_capture.assert_called_once_with(allow_fallback=False)
+        self.assertIn("не открывается", statuses[-1])
+
+    def test_empty_model_result_explains_audio_conditions(self):
+        for amplitude, count, reason in [(0, 16000, "тишину"),
+                                         (40, 16000, "слишком тихий"),
+                                         (1000, 3200, "слишком короткая"),
+                                         (1000, 16000, "разборчивой речи")]:
+            with self.subTest(reason=reason):
+                service = object.__new__(DictationService)
+                service.config = SimpleNamespace(sample_rate=16000)
+                service.engine = "gigaam"
+                service.recognizer = _FakeRecognizer("")
+                statuses = []
+                service.on_status = statuses.append
+                service._transcribe_and_type(np.full(count, amplitude, dtype=np.int16).tobytes())
+                self.assertIn(reason, statuses[-1])
+
+    def test_model_exception_is_reported_without_generic_overwrite(self):
+        service = object.__new__(DictationService)
+        service.config = SimpleNamespace(sample_rate=16000)
+        service.engine = "gigaam"
+        service.recognizer = Mock(name="recognizer")
+        service.recognizer.name = "Fake"
+        service.recognizer.recognize.side_effect = RuntimeError("model failure")
+        statuses = []
+        service.on_status = statuses.append
+        service._transcribe_and_type(np.full(16000, 1000, dtype=np.int16).tobytes())
+        self.assertIn("ошибка модели", statuses[-1])
+        self.assertIn("model failure", statuses[-1])
+
     def _service_for_hotkey_test(self, mode="hold"):
         service = object.__new__(DictationService)
         service.trigger = keyboard.Key.f9

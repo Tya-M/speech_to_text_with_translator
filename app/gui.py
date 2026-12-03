@@ -8,6 +8,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox
 import customtkinter as ctk
 import threading
+import queue
 import time
 import logging
 import json
@@ -107,6 +108,9 @@ class VoiceTranslatorApp:
         # Состояние
         self.engine_manager = EngineManager()
         self.result_queue: ThreadSafeQueue[RecognitionResult] = ThreadSafeQueue()
+        self._ui_queue = queue.SimpleQueue()
+        self._audio_level_lock = threading.Lock()
+        self._latest_audio_level = None
         self.transcript: List[TranscriptEntry] = []
         self._transcript_lock = threading.Lock()
         self._transcript_generation = 0
@@ -120,6 +124,7 @@ class VoiceTranslatorApp:
         # Потоки
         self.recognition_thread: Optional[StoppableThread] = None
         self.init_thread: Optional[threading.Thread] = None
+        self._microphone_refresh_thread = None
         # UI элементы
         self.text_area: Optional[tk.Text] = None
         self.level_meter: Optional[LevelMeter] = None
@@ -149,6 +154,9 @@ class VoiceTranslatorApp:
         self._dictation_proc = None    # subprocess процесса диктовки
         self._dictation_active = False
         self._is_closing = False
+        self._wake_center = None
+        self._wake_observer = None
+        self._wake_restart_timer = None
         # Partial-обновления (троттлинг и одна "живая" строка)
         self._pending_partial_text: str = ""
         self._last_applied_partial: str = ""
@@ -165,9 +173,42 @@ class VoiceTranslatorApp:
         self._setup_bindings()
         self._start_init_thread()
         self._start_polling()
+        self._observe_system_wake()
+        if DICTATION_AVAILABLE:
+            self.root.after(0, self._start_dictation)
 
         logger.info("Приложение запущено")
         self.root.mainloop()
+
+    def _observe_system_wake(self):
+        """Recreate native keyboard/audio connections after macOS wakes."""
+        if sys.platform != "darwin":
+            return
+        try:
+            from AppKit import NSWorkspace, NSWorkspaceDidWakeNotification
+            self._wake_center = NSWorkspace.sharedWorkspace().notificationCenter()
+            self._wake_observer = self._wake_center.addObserverForName_object_queue_usingBlock_(
+                NSWorkspaceDidWakeNotification, None, None,
+                lambda notification: self._post_ui(self._recover_dictation_after_wake),
+            )
+        except Exception:
+            logger.exception("Не удалось подключить обработчик пробуждения macOS")
+
+    def _recover_dictation_after_wake(self):
+        if self._is_closing or not self._dictation_active:
+            return
+        if self._wake_restart_timer is not None:
+            self.root.after_cancel(self._wake_restart_timer)
+        # Give CoreAudio and USB microphones time to become available again.
+        self._wake_restart_timer = self.root.after(2000, self._restart_dictation_after_wake)
+
+    def _restart_dictation_after_wake(self):
+        self._wake_restart_timer = None
+        if self._is_closing or not self._dictation_active:
+            return
+        logger.info("Переподключение диктовки после сна")
+        self._stop_dictation()
+        self._start_dictation()
     def _create_window(self):
         """Создаёт главное окно."""
         self.root = ctk.CTk()
@@ -554,11 +595,13 @@ class VoiceTranslatorApp:
             self.audio_capture.set_level_callback(self._on_audio_level)
             self.audio_capture.set_error_callback(self._on_audio_failure)
             self.audio_devices = self.audio_capture.get_input_devices()
-            self.root.after(0, self._update_device_list)
+            self._post_ui(self._update_device_list)
             logger.info(f"Аудио инициализировано, {len(self.audio_devices)} устройств")
         except Exception as e:
             logger.error(f"Ошибка инициализации аудио: {e}")
-            self.root.after(0, lambda: self._show_error("Ошибка", f"Микрофон: {e}"))
+            self.engine_manager.state = EngineState.ERROR
+            self._post_ui(self._update_status)
+            self._post_ui(lambda error=str(e): self._show_error("Ошибка", f"Микрофон: {error}"))
             return
         # Распознаватель
         try:
@@ -574,14 +617,48 @@ class VoiceTranslatorApp:
         # Argos остаётся безопасным fallback при отсутствии optional-зависимостей.
         self.translator, self._translation_runtime_engine = self._load_translator_with_fallback()
         self.engine_manager.state = EngineState.READY if self.current_recognizer else EngineState.ERROR
-        self.root.after(0, self._update_translation_runtime_label)
-        self.root.after(0, self._update_status)
+        self._post_ui(self._update_translation_runtime_label)
+        self._post_ui(self._update_status)
         logger.info("Инициализация завершена")
+
+    def _poll_microphones(self):
+        """Discover hot-plugged microphones without blocking the interface."""
+        if self._is_closing:
+            return
+        if (
+            self.audio_capture and self.audio_capture._pyaudio
+            and self.engine_manager.state != EngineState.LOADING
+            and not self._is_recording and not self._dictation_active
+            and not (self._microphone_refresh_thread and self._microphone_refresh_thread.is_alive())
+        ):
+            def refresh():
+                try:
+                    devices = self.audio_capture.refresh_input_devices()
+                except Exception:
+                    logger.debug("Не удалось обновить микрофоны", exc_info=True)
+                    return
+
+                def apply():
+                    if self._is_recording or self._dictation_active:
+                        return
+                    if devices != self.audio_devices:
+                        self.audio_devices = devices
+                        self._update_device_list()
+
+                self._post_ui(apply)
+
+            self._microphone_refresh_thread = threading.Thread(
+                target=refresh, name="MicrophoneRefreshThread", daemon=True,
+            )
+            self._microphone_refresh_thread.start()
+        self.root.after(5000, self._poll_microphones)
 
     def _update_device_list(self):
         """Обновляет список устройств и корректно восстанавливает PyAudio device.index."""
         self._device_names = [d.name for d in self.audio_devices]
         if not self._device_names:
+            self.device_menu.configure(values=["Микрофоны не найдены"])
+            self.device_menu.set("Микрофоны не найдены")
             return
 
         self.device_menu.configure(values=self._device_names)
@@ -729,8 +806,37 @@ class VoiceTranslatorApp:
         """Показывает короткое служебное уведомление в верхней строке."""
         if self.status_bar:
             self.status_bar.set_notice(text, color)
+    def _post_ui(self, callback):
+        """Enqueue worker updates without calling into Tcl/Tk."""
+        if not self._is_closing:
+            self._ui_queue.put(callback)
+
+    def _poll_ui(self):
+        """Execute queued updates and the latest audio level on the Tk thread."""
+        if self._is_closing:
+            return
+        for _ in range(100):
+            try:
+                callback = self._ui_queue.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                callback()
+            except Exception:
+                logger.exception("Ошибка обновления интерфейса")
+            if self._is_closing:
+                return
+        with self._audio_level_lock:
+            level = self._latest_audio_level
+            self._latest_audio_level = None
+        if level is not None and self.level_meter:
+            self.level_meter.set_level(level)
+        self.root.after(30, self._poll_ui)
+
     def _start_polling(self):
         """Запускает polling."""
+        self._poll_ui()
+        self._poll_microphones()
         self._poll_results()
         self._poll_stats()
     def _poll_results(self):
@@ -814,10 +920,7 @@ class VoiceTranslatorApp:
                                     logger.debug(f"UI insert translation failed: {ex}")
                             # Прокрутка вниз
                             self.text_area.see("end")
-                        try:
-                            self.root.after(0, _apply)
-                        except Exception:
-                            _apply()
+                        self._post_ui(_apply)
                 future.add_done_callback(_on_done)
         else:
             # Троттлим обновления partial: одна "живая" строка, не чаще ~120мс
@@ -1046,7 +1149,7 @@ class VoiceTranslatorApp:
         else:
             self._start_dictation()
     def _start_dictation(self):
-        if self._dictation_active:
+        if self._is_closing or self._dictation_active:
             return
         if not DICTATION_AVAILABLE:
             self._show_error(
@@ -1089,6 +1192,7 @@ class VoiceTranslatorApp:
         # Дочерний процесс сможет обнаружить аварийное завершение GUI и
         # освободить PyAudio/CoreAudio, даже если окно было убито извне.
         env["DICTATION_PARENT_PID"] = str(os.getpid())
+        self._dictation_failure_notice = None
         try:
             self._dictation_proc = subprocess.Popen(
                 [
@@ -1203,10 +1307,10 @@ class VoiceTranslatorApp:
                 pass
         code = proc.poll()
         if self.root:
-            self.root.after(0, lambda c=code: self._on_dictation_exit(c))
-    def _on_dictation_exit(self, code):
+            self._post_ui(lambda c=code, p=proc: self._on_dictation_exit(c, p))
+    def _on_dictation_exit(self, code, proc=None):
         """Процесс диктовки завершился. Если мы остановили его штатно — ничего не делаем."""
-        if not self._dictation_active:
+        if not self._dictation_active or (proc is not None and proc is not self._dictation_proc):
             return
         # Процесс упал/завершился сам — возвращаем интерфейс в исходное состояние.
         self._dictation_active = False
@@ -1228,6 +1332,9 @@ class VoiceTranslatorApp:
         else:
             msg = "Диктовка: ошибка"
             color = COLORS.accent_warning
+        failure_notice = getattr(self, "_dictation_failure_notice", None)
+        if failure_notice:
+            msg, color = failure_notice
         self._set_status_notice(msg, color)
         self._sync_engine_controls()
         logger.info("Процесс диктовки завершился (код %s)", code)
@@ -1236,8 +1343,16 @@ class VoiceTranslatorApp:
     def _compact_dictation_status(text: str):
         """Converts verbose child-process messages into one-line UI statuses."""
         message = text.lower()
+        if message.startswith("не распознано:"):
+            return "Диктовка: " + text.split(":", 1)[1].strip(), COLORS.accent_warning
         if "ошиб" in message or "не удалось" in message or "не будет" in message:
             return "Диктовка: ошибка", COLORS.accent_warning
+        if "микрофон отдаёт тишину" in message:
+            return "Диктовка: нет звука с микрофона", COLORS.accent_warning
+        if "пустая" in message or "ничего не распознано" in message:
+            return "Диктовка: ничего не распознано", COLORS.text_secondary
+        if "команда вставки отправлена" in message:
+            return "Диктовка: текст отправлен", COLORS.text_primary
         if "готово" in message:
             return "Диктовка: готова", COLORS.accent_success
         if "запуск" in message or "загрузка" in message:
@@ -1250,16 +1365,18 @@ class VoiceTranslatorApp:
             return "Диктовка: напечатано", COLORS.accent_success
         if "распознано" in message:
             return "Диктовка: распознано", COLORS.text_primary
-        if "пустая" in message or "ничего не распознано" in message:
-            return "Диктовка: пусто", COLORS.text_secondary
         return "Диктовка: активна", COLORS.text_primary
 
     def _on_dictation_status(self, text: str):
         """Callback из потоков диктовки — маршалим в главный поток Tk."""
         logger.info("[dictation] %s", text)
         notice, color = self._compact_dictation_status(text)
+        if text.lower().startswith("не распознано:"):
+            self._dictation_failure_notice = (notice, color)
+        elif text.lower().startswith(("запись…", "распознано:", "готово.")):
+            self._dictation_failure_notice = None
         if self.root and self.status_bar:
-            self.root.after(0, lambda n=notice, c=color: self._set_status_notice(n, c))
+            self._post_ui(lambda n=notice, c=color: self._set_status_notice(n, c))
     def _on_dictation_key_change(self, label: str):
         spec = self.DICTATION_KEY_LABELS.get(label, "f9")
         if spec == self.config.dictation_key:
@@ -1307,7 +1424,7 @@ class VoiceTranslatorApp:
             self._finalize_requested.clear()
             if self.root:
                 try:
-                    self.root.after(0, lambda message=str(e): self._handle_recording_failure(message))
+                    self._post_ui(lambda message=str(e): self._handle_recording_failure(message))
                 except Exception:
                     pass
         logger.debug("Recognition loop завершён")
@@ -1449,8 +1566,7 @@ class VoiceTranslatorApp:
             if self._is_closing or not self.root:
                 return
             try:
-                self.root.after(
-                    0,
+                self._post_ui(
                     lambda: self._finish_translation_reload(
                         bool(new_translator), runtime_engine, requested, show_messages
                     ),
@@ -1528,7 +1644,7 @@ class VoiceTranslatorApp:
             if self._is_closing or not self.root:
                 return
             try:
-                self.root.after(0, lambda: self._finish_recognizer_reload(new_recognizer, requested_label, error, show_messages))
+                self._post_ui(lambda: self._finish_recognizer_reload(new_recognizer, requested_label, error, show_messages))
             except Exception:
                 logger.debug("Не удалось обновить UI после перезагрузки: окно закрывается")
 
@@ -1562,9 +1678,8 @@ class VoiceTranslatorApp:
         self.config.save()
     def _on_audio_level(self, level: float):
         """Обработчик уровня громкости (вызывается из audio thread)."""
-        # ВАЖНО: Маршалим обновление UI в главный поток для thread safety
-        if self.level_meter and self.root:
-            self.root.after(0, lambda l=level: self.level_meter.set_level(l))
+        with self._audio_level_lock:
+            self._latest_audio_level = level
 
     def _on_audio_failure(self, message: str):
         """Marshals an unrecoverable capture failure to the Tk main thread."""
@@ -1576,7 +1691,7 @@ class VoiceTranslatorApp:
         self._is_recording = False
         if self.root and not self._is_closing:
             try:
-                self.root.after(0, lambda m=message: self._handle_recording_failure(m))
+                self._post_ui(lambda m=message: self._handle_recording_failure(m))
             except Exception:
                 logger.debug("Не удалось сообщить о сбое аудиопотока: окно закрывается")
 
@@ -1742,10 +1857,18 @@ class VoiceTranslatorApp:
         """Обработчик закрытия окна."""
         logger.info("Закрытие приложения...")
         self._is_closing = True
+        if self._wake_observer is not None:
+            self._wake_center.removeObserver_(self._wake_observer)
+            self._wake_observer = None
+        if self._wake_restart_timer is not None:
+            self.root.after_cancel(self._wake_restart_timer)
+            self._wake_restart_timer = None
 
         self._stop_dictation()
         self._stop_recording()
         self.config.save()
+        if self._microphone_refresh_thread:
+            self._microphone_refresh_thread.join()
         if self.audio_capture:
             self.audio_capture.__exit__(None, None, None)
 

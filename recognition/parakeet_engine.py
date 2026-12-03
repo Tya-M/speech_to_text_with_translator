@@ -103,7 +103,9 @@ class ParakeetRecognizer(BaseRecognizer):
 
     def recognize(self, audio_data: bytes) -> Optional[RecognitionResult]:
         """Recognize PCM16 mono audio at the configured sample rate."""
+        self.last_error = None
         if not self._is_loaded or self._recognizer is None:
+            self.last_error = "модель не загружена"
             logger.error("Parakeet is not loaded")
             return None
         if not audio_data:
@@ -126,6 +128,7 @@ class ParakeetRecognizer(BaseRecognizer):
             )
         except Exception as exc:
             logger.error("Parakeet recognition failed: %s", exc)
+            self.last_error = str(exc)
             return None
 
     def recognize_stream(self, audio_chunk: bytes) -> Generator[RecognitionResult, None, None]:

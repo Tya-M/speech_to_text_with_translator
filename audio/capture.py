@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from contextlib import contextmanager
 
 from utils.threading_utils import ThreadSafeQueue, StoppableThread
+from audio.permissions import ensure_microphone_access
 
 logger = logging.getLogger("voice_translator.audio")
 
@@ -84,6 +85,7 @@ class AudioCapture:
         
     def __enter__(self) -> "AudioCapture":
         """Инициализирует PyAudio при входе в context."""
+        ensure_microphone_access()
         self._pyaudio = pyaudio.PyAudio()
         logger.info("PyAudio инициализирован")
         return self
@@ -130,6 +132,17 @@ class AudioCapture:
                 
         logger.info(f"Найдено {len(devices)} входных устройств")
         return devices
+
+    def refresh_input_devices(self) -> List[AudioDevice]:
+        """Reinitialize PortAudio to discover devices connected after startup."""
+        with self._lock:
+            if self._is_capturing or self._stream:
+                raise RuntimeError("Остановите запись перед обновлением микрофонов")
+            if self._pyaudio:
+                self._pyaudio.terminate()
+                self._pyaudio = None
+            self._pyaudio = pyaudio.PyAudio()
+            return self.get_input_devices()
     
     def get_default_input_device(self) -> Optional[AudioDevice]:
         """Возвращает устройство ввода по умолчанию."""
@@ -185,7 +198,7 @@ class AudioCapture:
         """Sets a callback for unrecoverable capture-worker failures."""
         self._error_callback = callback
     
-    def start_capture(self) -> bool:
+    def start_capture(self, allow_fallback: bool = True) -> bool:
         """Начинает захват аудио в фоновом потоке."""
         with self._lock:
             if self._is_capturing:
@@ -200,11 +213,11 @@ class AudioCapture:
                 candidates.append(self.device_index)
 
             default_device = self.get_default_input_device()
-            if default_device and default_device.index not in candidates:
+            if allow_fallback and default_device and default_device.index not in candidates:
                 candidates.append(default_device.index)
 
             # Последняя попытка: пусть PortAudio выберет устройство по умолчанию.
-            if None not in candidates:
+            if (allow_fallback or self.device_index is None) and None not in candidates:
                 candidates.append(None)
 
             last_error: Optional[Exception] = None

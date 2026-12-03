@@ -22,7 +22,12 @@ speech-recognition or translation services.
   wherever your cursor is (browser, editor, messenger, etc.).
 - Dictation offers a **Russian** or **Russian + English** profile. The Russian
   profile uses GigaAM; the bilingual profile uses Parakeet through `sherpa-onnx`
-  and automatically uses GigaAM for Russian speech.
+  and automatically uses GigaAM for Russian speech. In this profile,
+  Parakeet Unified EN 0.6B INT8 through `sherpa-onnx` recognizes English,
+  while GigaAM also recognizes Russian. If GigaAM's result contains Cyrillic,
+  the app selects it; otherwise it uses Parakeet's result. If GigaAM is
+  unavailable, dictation falls back to Parakeet alone. Dictation types the
+  recognized text at the cursor without translating it; processing is local.
 - **Graphical interface** with microphone, sensitivity, VAD-threshold and model
   selection.
 - Configurable hotkey. The dictation mode — hold (`hold`) or toggle (`toggle`) —

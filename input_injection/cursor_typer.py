@@ -152,7 +152,7 @@ class CursorTyper:
             method = methods[name]
             try:
                 if method(text):
-                    logger.info("Текст вставлен методом %s", name)
+                    logger.info("Команда ввода отправлена методом %s", name)
                     return name
             except Exception as e:
                 logger.warning("Метод ввода %s не сработал: %s", name, e)
